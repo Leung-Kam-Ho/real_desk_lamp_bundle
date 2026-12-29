@@ -1,6 +1,6 @@
 # Real CAD desk lamp (ST3215-HS) standalone deployment bundle
 
-This repository is a standalone deployment bundle exported from ItWalks for `real_desk_lamp`. It has no `itwalks` or `torch` runtime dependencies. Use it as your own firmware, ROS 2, and real-hardware controller repository.
+This repository is a standalone deployment bundle exported from [ItWalks](https://github.com/Leung-Kam-Ho/ItWalks) (`objects/real_desk_lamp/`) for `real_desk_lamp`. It has no `itwalks` or `torch` runtime dependencies. Use it as your own firmware, ROS 2, and real-hardware controller repository (training, reward shaping, URDF auditing, and re-export live upstream in [`Leung-Kam-Ho/ItWalks`](https://github.com/Leung-Kam-Ho/ItWalks)).
 
 ## Exported actions (50 Hz)
 
