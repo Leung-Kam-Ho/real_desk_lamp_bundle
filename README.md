@@ -43,8 +43,9 @@ The browser UI opens at `http://127.0.0.1:8765` with a full-bleed 3D MuJoCo view
 - **Mode toggle** switches between **Sim Physics** (full 50 Hz MuJoCo physics) and **Real IMU Mirror** (policy runs from your connected H30 or UDP IMU while the 3D view mirrors live joint targets and tilt).
 - **Policy Actions** provides hold-to-run buttons with hotkeys `1` through `9`, an **Auto Idle** toggle, **Idle Pose (`I`)**, and **E-STOP (`Space`)** to stop actions and disable servo torque.
 - **Joint Sliders** moves individual joints manually inside `ctrl_low` and `ctrl_high`.
-- **ST3215-HS Servo Bridge** lets you refresh and pick a serial device, choose `esp32_s3` or `usb_ttl` transport and bus baudrate, connect or disconnect, and toggle holding torque.
+- **ST3215-HS Servo Bridge** lets you refresh and pick a serial device (auto-selecting ESP32-S3 USB CDC ports), choose `esp32_s3` or `usb_ttl` transport, bus baudrate, and **Command Stream** (`PD-filtered qpos` default vs. `Raw policy target`), connect or disconnect, and toggle holding torque.
 - **IMU Bridge & Attitude** displays live `upright`, `gravity_local`, `ang_vel_local`, and packet rate. Switch live between **H30 USB-Serial** (serial device, baudrate, **Mount RPY**, and **Zero Level & Gyro**), **UDP**, and **Mock**.
+- **Mobile touch UI** automatically adapts on phones and tablets with a sticky 3D viewport, thumb-sized hold-to-run action pads, and one-tap **Idle Pose** / **E-STOP** (start with `--host 0.0.0.0 --no-open` to control from a phone on the same Wi-Fi).
 
 ## CLI options
 
