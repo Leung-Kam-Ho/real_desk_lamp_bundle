@@ -352,7 +352,7 @@ _HTML_PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>ItWalks Playground</title>
 <style>
   :root {
@@ -410,8 +410,30 @@ _HTML_PAGE = r"""<!doctype html>
     min-height: 0;
   }
   @media (max-width: 960px) {
-    body { height: auto; overflow: auto; }
-    main { grid-template-columns: 1fr; }
+    body { height: auto; min-height: 100dvh; overflow-y: auto; -webkit-tap-highlight-color: transparent; }
+    header { padding: 8px 12px; flex-wrap: wrap; gap: 6px; }
+    .brand h1 { font-size: 14px; }
+    .caption, .kbd { display: none; }
+    .pills { gap: 5px; font-size: 11px; flex-wrap: wrap; }
+    .pill { padding: 2px 7px; }
+    main { grid-template-columns: 1fr; flex: none; }
+    .stage { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--border); }
+    .viewport-wrap { height: 34vh; min-height: 200px; max-height: 300px; touch-action: none; }
+    .cam-bar { bottom: 8px; left: 8px; right: 8px; gap: 5px; flex-wrap: wrap; }
+    .cam-bar .group { gap: 4px; }
+    .cam-btn { padding: 6px 8px; font-size: 11px; }
+    .sidebar { border-left: none; padding: 10px 10px calc(24px + env(safe-area-inset-bottom)); overflow: visible; }
+    #actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+    button.action-btn {
+      width: 100%; min-height: 56px; font-size: 15px; border-radius: 12px;
+      touch-action: none; -webkit-touch-callout: none;
+    }
+    .action-safety-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .action-safety-row button { width: 100%; min-height: 46px; font-size: 14px; border-radius: 10px; }
+    button { min-height: 38px; font-size: 13px; }
+    button.sm { min-height: 28px; }
+    select, input[type="text"], input[type="number"] { font-size: 16px; padding: 8px 10px; }
+    input[type="range"] { height: 28px; }
   }
   .stage {
     padding: 0;
@@ -431,6 +453,8 @@ _HTML_PAGE = r"""<!doctype html>
     overflow: hidden;
     cursor: grab;
     user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
   }
   .viewport-wrap:active { cursor: grabbing; }
   .viewport-wrap img {
@@ -504,6 +528,7 @@ _HTML_PAGE = r"""<!doctype html>
   button.action-btn {
     padding: 9px 14px; font-size: 13px; background: #0f172a;
     border: 1px solid #475569; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none; touch-action: none;
   }
   button.action-btn.active { background: #059669; border-color: #34d399; color: #ecfdf5; }
   button.danger { background: #991b1b; border-color: #ef4444; color: #fef2f2; }
@@ -588,14 +613,14 @@ _HTML_PAGE = r"""<!doctype html>
       </summary>
       <div class="card-body">
         <div id="actions" class="btn-row"></div>
-        <div class="btn-row" style="margin-top: 9px;">
+        <div class="btn-row action-safety-row" style="margin-top: 9px;">
           <button onclick="post('/api/idle', {})"><span class="kbd">I</span>Idle Pose</button>
           <button class="danger" onclick="post('/api/estop', {})"><span class="kbd">Space</span>E-STOP</button>
         </div>
       </div>
     </details>
 
-    <details class="card" open>
+    <details class="card" id="card-sliders" open>
       <summary>
         <span class="sum-title"><span class="chev">&#9654;</span>Joint Sliders</span>
         <span class="mono" style="font-size: 11px; color: var(--muted);" id="hz-label">50 Hz</span>
@@ -777,7 +802,15 @@ function populatePortSelect(selectId, ports) {
     opt.textContent = p.description ? `${p.device} — ${p.description}` : p.device;
     sel.appendChild(opt);
   });
-  if (prev && ports.some((p) => p.device === prev)) sel.value = prev;
+  if (prev && ports.some((p) => p.device === prev)) {
+    sel.value = prev;
+  } else if (selectId === 'servo-port') {
+    const esp = ports.find((p) => p.is_esp32) || ports.find((p) => p.is_usb);
+    if (esp) sel.value = esp.device;
+  } else if (selectId === 'imu-port') {
+    const imu = ports.find((p) => p.is_usb && !p.is_esp32) || ports.find((p) => p.is_usb);
+    if (imu) sel.value = imu.device;
+  }
 }
 
 async function refreshPorts() {
@@ -824,6 +857,10 @@ async function poll() {
 
   if (!initialized) {
     initialized = true;
+    if (window.matchMedia && window.matchMedia('(max-width: 960px)').matches) {
+      const slCard = document.getElementById('card-sliders');
+      if (slCard) slCard.open = false;
+    }
     actionList = st.actions;
     populatePortSelect('servo-port', st.serial_ports);
     populatePortSelect('imu-port', st.serial_ports);
@@ -833,10 +870,14 @@ async function poll() {
       b.className = 'action-btn';
       b.id = 'act-' + name;
       b.innerHTML = `<span class="kbd">${idx + 1}</span>${name}`;
-      b.onpointerdown = () => post('/api/action', { name });
-      b.onpointerup = () => post('/api/action', { name: null });
-      b.onpointerleave = () => { if (b.classList.contains('active')) post('/api/action', { name: null }); };
-      b.onpointercancel = () => { if (b.classList.contains('active')) post('/api/action', { name: null }); };
+      b.oncontextmenu = (e) => e.preventDefault();
+      b.onpointerdown = (e) => {
+        e.preventDefault();
+        if (b.setPointerCapture) { try { b.setPointerCapture(e.pointerId); } catch (_) {} }
+        post('/api/action', { name });
+      };
+      b.onpointerup = (e) => { e.preventDefault(); post('/api/action', { name: null }); };
+      b.onpointercancel = () => { post('/api/action', { name: null }); };
       actDiv.appendChild(b);
     });
     const slDiv = document.getElementById('sliders');
