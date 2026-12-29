@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "real-desk-lamp-deploy"
+version = "0.1.0"
+description = "Standalone real-robot playground exported from ItWalks (real_desk_lamp)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mujoco>=3.2.0",
+    "numpy>=1.26.0",
+    "pillow>=10.0.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pyserial>=3.5",
+]
+
+[project.optional-dependencies]
+stservo = [
+    "stservo-python @ git+https://github.com/Leung-Kam-Ho/STServo_Python.git ; python_version >= '3.12'",
+]
+
+[project.scripts]
+playground = "app:main"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+only-include = ["app.py", "runtime"]

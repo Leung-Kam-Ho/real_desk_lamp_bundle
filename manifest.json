@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "object_name": "real_desk_lamp",
+  "display_name": "Real CAD desk lamp (ST3215-HS)",
+  "caption": "0.691 kg Fusion 360 STL desk lamp (8 mm CF tubes, 8 g bulb, 95 g base + 110 g silicone, 186.5 g LiPo+controller, H30 IMU)",
+  "format": "urdf",
+  "model_file": "model/model.urdf",
+  "imu_body": "h30_imu_1",
+  "spawn_z": 0.023,
+  "spawn_yaw": 0.0,
+  "frame_skip": 5,
+  "friction": [
+    0.95,
+    0.02,
+    0.002
+  ],
+  "joint_armature": 0.0016,
+  "joint_damping": 0.04,
+  "self_collision": false,
+  "camera_distance": 1.65,
+  "control_dt": 0.02,
+  "control_hz": 50.0,
+  "joints": [
+    "lower_arm_hinge",
+    "upper_arm_hinge",
+    "shade_hinge"
+  ],
+  "actuators": [
+    {
+      "name": "act_lower_arm_hinge",
+      "joint": "lower_arm_hinge",
+      "type": "position",
+      "ctrl_low": -1.1,
+      "ctrl_high": 1.1,
+      "kp": 10.5,
+      "kv": 0.2,
+      "forcerange": [
+        -1.85,
+        1.85
+      ]
+    },
+    {
+      "name": "act_upper_arm_hinge",
+      "joint": "upper_arm_hinge",
+      "type": "position",
+      "ctrl_low": -1.25,
+      "ctrl_high": 0.78,
+      "kp": 10.0,
+      "kv": 0.16,
+      "forcerange": [
+        -1.85,
+        1.85
+      ]
+    },
+    {
+      "name": "act_shade_hinge",
+      "joint": "shade_hinge",
+      "type": "position",
+      "ctrl_low": -1.85,
+      "ctrl_high": 0.85,
+      "kp": 4.8,
+      "kv": 0.08,
+      "forcerange": [
+        -1.4,
+        1.4
+      ]
+    }
+  ],
+  "idle_pose": [
+    -0.3,
+    0.55,
+    -1.37
+  ],
+  "urdf_joint_offsets_deg": {
+    "lower_arm_hinge": -11.46,
+    "upper_arm_hinge": 101.46,
+    "shade_hinge": 64.22
+  },
+  "actions": [
+    {
+      "name": "default",
+      "obs_mode": "imu",
+      "obs_dim": 19,
+      "act_dim": 3,
+      "hidden_dim": 64,
+      "phase_clock_hz": [
+        1.0,
+        2.0
+      ],
+      "fp32_bytes": 22716,
+      "policy_json": "policies/default/policy.json",
+      "policy_h": "policies/default/policy.h",
+      "policy_pt": "policies/default/policy.pt"
+    },
+    {
+      "name": "get_up",
+      "obs_mode": "imu",
+      "obs_dim": 19,
+      "act_dim": 3,
+      "hidden_dim": 64,
+      "phase_clock_hz": [
+        1.0,
+        2.0
+      ],
+      "fp32_bytes": 22716,
+      "policy_json": "policies/get_up/policy.json",
+      "policy_h": "policies/get_up/policy.h",
+      "policy_pt": "policies/get_up/policy.pt"
+    },
+    {
+      "name": "hop_back",
+      "obs_mode": "imu",
+      "obs_dim": 19,
+      "act_dim": 3,
+      "hidden_dim": 64,
+      "phase_clock_hz": [
+        1.2,
+        2.4
+      ],
+      "fp32_bytes": 22716,
+      "policy_json": "policies/hop_back/policy.json",
+      "policy_h": "policies/hop_back/policy.h",
+      "policy_pt": "policies/hop_back/policy.pt"
+    },
+    {
+      "name": "nod",
+      "obs_mode": "imu",
+      "obs_dim": 19,
+      "act_dim": 3,
+      "hidden_dim": 64,
+      "phase_clock_hz": [
+        1.0,
+        2.0
+      ],
+      "fp32_bytes": 22716,
+      "policy_json": "policies/nod/policy.json",
+      "policy_h": "policies/nod/policy.h",
+      "policy_pt": "policies/nod/policy.pt"
+    }
+  ]
+}
