@@ -323,6 +323,7 @@ class BundleSimViewer:
         # Align body tilt with measured gravity_local (yaw=0) so real tilting shows in 3D.
         g = np.asarray(gravity_local, dtype=np.float64)
         g_norm = float(np.linalg.norm(g))
+        tilt_sin = 0.0
         if g_norm > 1e-6:
             gx, gy, gz = g / g_norm
             roll = math.atan2(-gy, -gz)
@@ -330,10 +331,18 @@ class BundleSimViewer:
             cr, sr = math.cos(roll / 2.0), math.sin(roll / 2.0)
             cp, sp = math.cos(pitch / 2.0), math.sin(pitch / 2.0)
             self.data.qpos[3:7] = [cr * cp, sr * cp, cr * sp, -sr * sp]
+            tilt_sin = math.hypot(gx, gy)
         self.data.qpos[0] = 0.0
         self.data.qpos[1] = 0.0
-        self.data.qpos[2] = float(self.manifest.get("spawn_z", 0.05))
+        # Lift base slightly as tilt approaches 90 deg so the tilted body stays visible above the floor.
+        self.data.qpos[2] = float(self.manifest.get("spawn_z", 0.05)) + 0.08 * tilt_sin
         mujoco.mj_forward(self.model, self.data)
+
+    def joint_inertia_diag(self) -> np.ndarray:
+        """Return effective joint inertia diagonal at the current pose."""
+        full_m = np.zeros((self.model.nv, self.model.nv), dtype=np.float64)
+        mujoco.mj_fullM(self.model, self.data, full_m)
+        return np.array([max(float(full_m[d, d]), 1e-4) for d in self.joint_qvel_adrs], dtype=np.float64)
 
     def render_jpeg(self, quality: int = 80) -> bytes:
         renderer = self._ensure_renderer()

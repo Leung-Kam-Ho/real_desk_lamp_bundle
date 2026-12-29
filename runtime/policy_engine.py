@@ -116,6 +116,97 @@ class LoadedActionPolicy:
         return action, ctrl
 
 
+class ServoDynamicsEstimator:
+    """Sub-stepped 2nd-order PD actuator tracker matching MuJoCo joint dynamics.
+
+    Prevents unphysical single-tick joint teleportation and Nyquist joint-velocity
+    oscillations when running closed-loop policies in hardware / Real IMU Mirror mode
+    without blocking the 50 Hz loop on half-duplex servo position reads.
+    """
+
+    def __init__(
+        self,
+        *,
+        ctrl_low: np.ndarray,
+        ctrl_high: np.ndarray,
+        kp: np.ndarray,
+        kv: np.ndarray,
+        fmin: np.ndarray,
+        fmax: np.ndarray,
+        inertia: np.ndarray,
+        damping: float = 0.04,
+        substeps: int = 5,
+        max_vel_rad_s: float = 11.1,
+    ) -> None:
+        self.ctrl_low = np.asarray(ctrl_low, dtype=np.float64)
+        self.ctrl_high = np.asarray(ctrl_high, dtype=np.float64)
+        self.kp = np.asarray(kp, dtype=np.float64)
+        self.kv = np.asarray(kv, dtype=np.float64)
+        self.fmin = np.asarray(fmin, dtype=np.float64)
+        self.fmax = np.asarray(fmax, dtype=np.float64)
+        self.inertia = np.maximum(np.asarray(inertia, dtype=np.float64), 1e-4)
+        self.damping = max(0.0, float(damping))
+        self.substeps = max(1, int(substeps))
+        self.max_vel_rad_s = max(0.1, float(max_vel_rad_s))
+
+    @classmethod
+    def from_manifest(
+        cls,
+        manifest: dict[str, Any],
+        *,
+        inertia_override: np.ndarray | None = None,
+    ) -> ServoDynamicsEstimator:
+        acts = list(manifest.get("actuators", []))
+        n = len(acts)
+        ctrl_low = np.asarray([float(a["ctrl_low"]) for a in acts], dtype=np.float64)
+        ctrl_high = np.asarray([float(a["ctrl_high"]) for a in acts], dtype=np.float64)
+        kp = np.asarray([float(a.get("kp", 10.0)) for a in acts], dtype=np.float64)
+        kv = np.asarray([float(a.get("kv", 0.2)) for a in acts], dtype=np.float64)
+        fmin = np.asarray([float(a.get("forcerange", [-5.0, 5.0])[0]) for a in acts], dtype=np.float64)
+        fmax = np.asarray([float(a.get("forcerange", [-5.0, 5.0])[1]) for a in acts], dtype=np.float64)
+        armature = float(manifest.get("joint_armature", 0.0))
+        damping = float(manifest.get("joint_damping", 0.04))
+        substeps = max(1, int(manifest.get("frame_skip", 5)))
+        raw_inertia = inertia_override if inertia_override is not None else manifest.get("joint_inertia_diag")
+        if raw_inertia is not None and len(raw_inertia) == n:
+            inertia = np.asarray(raw_inertia, dtype=np.float64)
+        else:
+            inertia = np.full(n, max(armature * 4.0, 0.005), dtype=np.float64)
+        return cls(
+            ctrl_low=ctrl_low,
+            ctrl_high=ctrl_high,
+            kp=kp,
+            kv=kv,
+            fmin=fmin,
+            fmax=fmax,
+            inertia=inertia,
+            damping=damping,
+            substeps=substeps,
+        )
+
+    def step(
+        self,
+        joint_pos: np.ndarray,
+        joint_vel: np.ndarray,
+        targets: np.ndarray,
+        dt: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        pos = np.asarray(joint_pos, dtype=np.float64).copy()
+        vel = np.asarray(joint_vel, dtype=np.float64).copy()
+        tgt = np.clip(np.asarray(targets, dtype=np.float64), self.ctrl_low, self.ctrl_high)
+        h = max(float(dt), 1e-4) / float(self.substeps)
+        for _ in range(self.substeps):
+            tau = np.clip(self.kp * (tgt - pos) - self.kv * vel, self.fmin, self.fmax)
+            acc = (tau - self.damping * vel) / self.inertia
+            vel = np.clip(vel + acc * h, -self.max_vel_rad_s, self.max_vel_rad_s)
+            pos = pos + vel * h
+            low_hit = pos < self.ctrl_low
+            high_hit = pos > self.ctrl_high
+            pos = np.clip(pos, self.ctrl_low, self.ctrl_high)
+            vel = np.where((low_hit & (vel < 0.0)) | (high_hit & (vel > 0.0)), 0.0, vel)
+        return pos, vel
+
+
 class BundlePolicyEngine:
     """Multi-action controller with smooth auto-idle pose return and E-stop."""
 
@@ -141,7 +232,7 @@ class BundlePolicyEngine:
             self.policies[name] = LoadedActionPolicy.from_json(name, policy_json)
 
         self.targets: np.ndarray = self.idle_pose.copy()
-        self.prev_action: np.ndarray = np.zeros(self.num_joints, dtype=np.float64)
+        self.prev_action: np.ndarray = self.targets_to_normalized(self.targets)
         self.active_action: str | None = None
         self.phase_time: float = 0.0
         self.auto_idle: bool = True
@@ -151,10 +242,21 @@ class BundlePolicyEngine:
         self.idle_min_upright: float = 0.70
         self.estopped: bool = False
 
-    def set_active_action(self, name: str | None) -> None:
+    def targets_to_normalized(self, targets: np.ndarray) -> np.ndarray:
+        span = np.maximum(self.ctrl_high - self.ctrl_low, 1e-6)
+        return np.clip(2.0 * (np.asarray(targets, dtype=np.float64) - self.ctrl_low) / span - 1.0, -1.0, 1.0)
+
+    def set_active_action(
+        self, name: str | None, *, hold_pos: np.ndarray | None = None
+    ) -> None:
         if name is None:
             if self.active_action is not None:
                 self.active_action = None
+                if hold_pos is not None:
+                    self.targets = np.clip(
+                        np.asarray(hold_pos, dtype=np.float64), self.ctrl_low, self.ctrl_high
+                    )
+                    self.prev_action = self.targets_to_normalized(self.targets)
                 if self.auto_idle:
                     self.idle_delay_remaining = 0.20
                     self.idle_returning = True
@@ -167,7 +269,7 @@ class BundlePolicyEngine:
         if self.active_action != name:
             self.active_action = name
             self.phase_time = 0.0
-            self.prev_action = np.zeros(self.num_joints, dtype=np.float64)
+            self.prev_action = self.targets_to_normalized(self.targets)
 
     def go_to_idle(self) -> None:
         self.estopped = False

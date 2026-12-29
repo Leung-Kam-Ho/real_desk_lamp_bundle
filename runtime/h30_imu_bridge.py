@@ -149,6 +149,26 @@ class YesenseFrameParser:
         return fields
 
 
+def _level_rotation_from_gravity(g_vec: np.ndarray) -> np.ndarray:
+    """Return shortest-arc SO(3) rotation mapping resting ``g_vec`` to ``[0, 0, -1]``."""
+    u = np.asarray(g_vec, dtype=np.float64).reshape(3)
+    norm = float(np.linalg.norm(u))
+    if norm <= 1e-12:
+        return np.eye(3, dtype=np.float64)
+    u = u / norm
+    v = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+    axis = np.cross(u, v)
+    s = float(np.linalg.norm(axis))
+    c = float(np.dot(u, v))
+    if s < 1e-9:
+        if c >= 0.0:
+            return np.eye(3, dtype=np.float64)
+        return np.diag([1.0, -1.0, -1.0]).astype(np.float64)
+    kx, ky, kz = axis
+    k_mat = np.array([[0.0, -kz, ky], [kz, 0.0, -kx], [-ky, kx, 0.0]], dtype=np.float64)
+    return np.eye(3, dtype=np.float64) + k_mat + (k_mat @ k_mat) * ((1.0 - c) / (s * s))
+
+
 class H30ImuBridge:
     """Thread-safe Yesense H30 serial reader implementing ``ImuSource``."""
 
@@ -160,6 +180,8 @@ class H30ImuBridge:
     ) -> None:
         self._mount_rpy_deg = tuple(float(v) for v in mount_rpy_deg)
         self._mount_rot = _rpy_deg_to_matrix(self._mount_rpy_deg)
+        self._level_rot = np.eye(3, dtype=np.float64)
+        self._level_offset_rpy_deg = (0.0, 0.0, 0.0)
         self._serial_factory = serial_factory
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -171,6 +193,7 @@ class H30ImuBridge:
         self._baudrate = DEFAULT_H30_BAUDRATE
         self._gyro_bias = np.zeros(3, dtype=np.float64)
         self._last_raw_gyro = np.zeros(3, dtype=np.float64)
+        self._last_mounted_g = np.array([0.0, 0.0, -1.0], dtype=np.float64)
         self._g = np.array([0.0, 0.0, -1.0], dtype=np.float64)
         self._w = np.zeros(3, dtype=np.float64)
         self._latest: H30ImuReading | None = None
@@ -182,11 +205,17 @@ class H30ImuBridge:
     def connect(self, port: str, baudrate: int = DEFAULT_H30_BAUDRATE) -> dict[str, Any]:
         self.disconnect()
         if self._serial_factory is not None:
-            ser = self._serial_factory(port, int(baudrate), 0.05)
+            ser = self._serial_factory(port, int(baudrate), 0.005)
         else:
             import serial
 
-            ser = serial.Serial(port=port, baudrate=int(baudrate), timeout=0.05)
+            ser = serial.Serial(port=port, baudrate=int(baudrate), timeout=0.005)
+        reset_fn = getattr(ser, "reset_input_buffer", None)
+        if callable(reset_fn):
+            try:
+                reset_fn()
+            except OSError:
+                pass
         with self._lock:
             self._ser = ser
             self._port = port
@@ -223,7 +252,8 @@ class H30ImuBridge:
             if ser is None:
                 break
             try:
-                raw = ser.read(256)
+                waiting = int(getattr(ser, "in_waiting", 0) or 0)
+                raw = ser.read(max(1, min(waiting, 4096)))
             except OSError as exc:
                 with self._lock:
                     self._last_error = str(exc)
@@ -245,13 +275,16 @@ class H30ImuBridge:
                 g_sensor = (-a / nrm) if nrm > 1e-6 else g_world
             else:
                 g_sensor = g_world
-            g_loc = self._mount_rot @ g_sensor
-            g_loc = g_loc / max(1e-12, float(np.linalg.norm(g_loc)))
+            g_mounted = self._mount_rot @ g_sensor
+            g_mounted = g_mounted / max(1e-12, float(np.linalg.norm(g_mounted)))
             w_raw = np.asarray(f.get("gyro_rad", (0.0, 0.0, 0.0)), dtype=np.float64)
             now = time.monotonic()
             with self._lock:
+                self._last_mounted_g = g_mounted.copy()
                 self._last_raw_gyro = w_raw.copy()
-                w_loc = self._mount_rot @ (w_raw - self._gyro_bias)
+                g_loc = self._level_rot @ g_mounted
+                g_loc = g_loc / max(1e-12, float(np.linalg.norm(g_loc)))
+                w_loc = self._level_rot @ (self._mount_rot @ (w_raw - self._gyro_bias))
                 self._g = g_loc
                 self._w = w_loc
                 self._win_frames += len(frames)
@@ -271,6 +304,46 @@ class H30ImuBridge:
                     accel_m_s2=f.get("accel"),
                     temp_c=f.get("temp_c"),
                 )
+
+    def calibrate_level_and_gyro(self, *, samples: int = 50, timeout: float = 3.0) -> dict[str, Any]:
+        """Average resting gravity + gyro while upright & still, and remove static mount tilt.
+
+        Computes the shortest-arc SO(3) rotation aligning the measured resting gravity to
+        ``[0, 0, -1]`` while preserving yaw and true dynamic/tip-over tilt.
+        """
+        deadline = time.monotonic() + max(0.2, float(timeout))
+        g_samples: list[np.ndarray] = []
+        w_samples: list[np.ndarray] = []
+        last_frames = -1
+        while len(g_samples) < samples and time.monotonic() < deadline:
+            with self._lock:
+                if not self._connected:
+                    raise RuntimeError("H30 IMU is not connected.")
+                cur = self._parser.frames_parsed
+                if cur != last_frames and cur > 0:
+                    last_frames = cur
+                    g_samples.append(self._last_mounted_g.copy())
+                    w_samples.append(self._last_raw_gyro.copy())
+            time.sleep(0.01)
+        if not g_samples:
+            raise TimeoutError("No H30 IMU frames received during calibration.")
+        mean_g = np.mean(np.stack(g_samples, axis=0), axis=0)
+        mean_g = mean_g / max(1e-12, float(np.linalg.norm(mean_g)))
+        level_rot = _level_rotation_from_gravity(mean_g)
+        roll_deg = math.degrees(math.atan2(-float(mean_g[1]), -float(mean_g[2])))
+        pitch_deg = math.degrees(math.atan2(float(mean_g[0]), math.hypot(float(mean_g[1]), float(mean_g[2]))))
+        bias = np.mean(np.stack(w_samples, axis=0), axis=0)
+        with self._lock:
+            self._level_rot = level_rot
+            self._gyro_bias = bias
+            self._level_offset_rpy_deg = (round(roll_deg, 2), round(pitch_deg, 2), 0.0)
+            g_loc = self._level_rot @ self._last_mounted_g
+            self._g = g_loc / max(1e-12, float(np.linalg.norm(g_loc)))
+            self._w = self._level_rot @ (self._mount_rot @ (self._last_raw_gyro - self._gyro_bias))
+        return {
+            "gyro_bias_rad_s": [round(float(v), 6) for v in bias],
+            "level_offset_rpy_deg": list(self._level_offset_rpy_deg),
+        }
 
     def calibrate_gyro_bias(self, *, samples: int = 50, timeout: float = 3.0) -> list[float]:
         """Average incoming raw gyro readings while still and apply static bias."""
@@ -305,6 +378,7 @@ class H30ImuBridge:
                 "port": self._port,
                 "baudrate": self._baudrate,
                 "mount_rpy_deg": list(self._mount_rpy_deg),
+                "level_offset_rpy_deg": list(self._level_offset_rpy_deg),
                 "hz": round(self._hz, 1),
                 "frames": self._parser.frames_parsed,
                 "checksum_errors": self._parser.checksum_errors,

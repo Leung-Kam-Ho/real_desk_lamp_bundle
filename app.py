@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from runtime.h30_imu_bridge import DEFAULT_H30_BAUDRATE, H30ImuBridge
 from runtime.hardware import ImuSource, MockImuSource, UdpImuSource
-from runtime.policy_engine import BundlePolicyEngine
+from runtime.policy_engine import BundlePolicyEngine, ServoDynamicsEstimator
 from runtime.sim_viewer import BundleSimViewer, FrameHub
 from runtime.st3215_bridge import (
     DEFAULT_BAUDRATE,
@@ -72,6 +72,10 @@ class ServoConnectRequest(BaseModel):
 
 class ServoTorqueRequest(BaseModel):
     enabled: bool
+
+
+class ServoSyncSourceRequest(BaseModel):
+    sync_source: str  # "sim_pos" (PD-filtered qpos) or "target" (raw policy setpoint)
 
 
 class ImuConnectRequest(BaseModel):
@@ -118,6 +122,10 @@ class DeploymentRuntime:
             joint_labels=joint_names,
             default_offsets_deg=offsets_seq,
         )
+        # Default to PD-filtered joint positions so stiff physical ST3215 servos track the
+        # smooth actuator trajectory from MuJoCo/ServoDynamicsEstimator instead of snapping
+        # directly to raw soft-PD policy setpoints.
+        self.servo.configure(sync_source="sim_pos")
 
         self._lock = threading.Lock()
         self._imu_lock = threading.Lock()
@@ -136,6 +144,15 @@ class DeploymentRuntime:
             self._joint_pos, self._joint_vel, self._sim_g, self._sim_w, self._upright, self._distance_x = (
                 self.sim.read_sim_sensors()
             )
+            inertia_override = (
+                None if self.engine.manifest.get("joint_inertia_diag") else self.sim.joint_inertia_diag()
+            )
+        else:
+            inertia_override = None
+        self._servo_estimator = ServoDynamicsEstimator.from_manifest(
+            self.engine.manifest,
+            inertia_override=inertia_override,
+        )
 
     def set_mode(self, mode: str) -> dict[str, Any]:
         clean = mode.strip().lower()
@@ -145,6 +162,8 @@ class DeploymentRuntime:
             raise RuntimeError("MuJoCo simulation is disabled (--no-sim).")
         with self._lock:
             self.mode = clean
+            if clean == "hardware":
+                self._joint_vel = np.zeros(self.engine.num_joints, dtype=np.float64)
         return self.get_state()
 
     def request_reset(self) -> dict[str, Any]:
@@ -190,7 +209,6 @@ class DeploymentRuntime:
             g_obs = self._sim_g if use_sim else real_g
             w_obs = self._sim_w if use_sim else real_w
 
-            prev_pos = self._joint_pos.copy()
             targets = self.engine.step(
                 joint_pos=self._joint_pos,
                 joint_vel=self._joint_vel,
@@ -204,17 +222,26 @@ class DeploymentRuntime:
                     self.sim.step_physics(targets)
                 )
             else:
-                self._joint_vel = (targets - prev_pos) / max(dt, 1e-4)
-                self._joint_pos = targets.copy()
+                self._joint_pos, self._joint_vel = self._servo_estimator.step(
+                    self._joint_pos,
+                    self._joint_vel,
+                    targets,
+                    dt=dt,
+                )
                 self._upright = float(-real_g[2])
                 if self.sim is not None:
-                    self.sim.mirror_kinematics(targets, real_g)
+                    self.sim.mirror_kinematics(self._joint_pos, real_g)
 
             self._tick_count += 1
             estopped = self.engine.estopped
+            servo_cmd = (
+                self._joint_pos.copy()
+                if self.servo.sync_source == "sim_pos"
+                else targets.copy()
+            )
 
         if not estopped and self.servo.connected:
-            self.servo.enqueue_all(targets)
+            self.servo.enqueue_all(servo_cmd)
 
     def publish_frame(self) -> bytes | None:
         if self.sim is None:
@@ -276,11 +303,13 @@ class DeploymentRuntime:
     def calibrate_imu_gyro(self) -> dict[str, Any]:
         with self._imu_lock:
             imu = self.imu
-        if not isinstance(imu, H30ImuBridge):
-            raise RuntimeError("Gyro bias calibration is only supported when H30 USB-Serial IMU is connected.")
-        bias = imu.calibrate_gyro_bias(samples=50, timeout=3.0)
+        cal_fn = getattr(imu, "calibrate_level_and_gyro", None)
+        if not callable(cal_fn):
+            raise RuntimeError("Level & gyro calibration requires an H30 USB-Serial or UDP IMU connection.")
+        cal = cal_fn(samples=50, timeout=3.0)
         state = self.get_state()
-        state["calibrated_gyro_bias_rad_s"] = bias
+        state["calibrated_gyro_bias_rad_s"] = cal["gyro_bias_rad_s"]
+        state["calibrated_level_offset_rpy_deg"] = cal["level_offset_rpy_deg"]
         return state
 
     def get_state(self) -> dict[str, Any]:
@@ -604,6 +633,13 @@ _HTML_PAGE = r"""<!doctype html>
             </select>
           </div>
         </div>
+        <div class="field">
+          <label>Command Stream</label>
+          <select id="servo-sync-source" onchange="post('/api/servo/sync-source', {sync_source: this.value}, 'servo-err')">
+            <option value="sim_pos" selected>PD-filtered qpos (recommended)</option>
+            <option value="target">Raw policy target (q_des)</option>
+          </select>
+        </div>
         <div class="btn-row">
           <button class="primary sm" onclick="connectServo()">Connect</button>
           <button class="sm" onclick="post('/api/servo/disconnect', {})">Disconnect</button>
@@ -674,8 +710,9 @@ _HTML_PAGE = r"""<!doctype html>
         <div class="btn-row" style="margin-top: 8px;">
           <button class="primary sm" onclick="connectImu()">Connect IMU</button>
           <button class="sm" onclick="post('/api/imu/disconnect', {})">Disconnect</button>
-          <button class="sm" onclick="post('/api/imu/calibrate', {}, 'imu-err')">Calibrate Gyro</button>
+          <button class="sm" onclick="post('/api/imu/calibrate', {}, 'imu-err')">Zero Level &amp; Gyro</button>
         </div>
+        <div class="hint mono" id="imu-cal-info"></div>
         <div class="err" id="imu-err"></div>
       </div>
     </details>
@@ -799,6 +836,7 @@ async function poll() {
       b.onpointerdown = () => post('/api/action', { name });
       b.onpointerup = () => post('/api/action', { name: null });
       b.onpointerleave = () => { if (b.classList.contains('active')) post('/api/action', { name: null }); };
+      b.onpointercancel = () => { if (b.classList.contains('active')) post('/api/action', { name: null }); };
       actDiv.appendChild(b);
     });
     const slDiv = document.getElementById('sliders');
@@ -846,6 +884,12 @@ async function poll() {
   document.getElementById('imu-g').textContent = g.map((x) => Number(x).toFixed(2)).join(', ');
   document.getElementById('imu-w').textContent = w.map((x) => Number(x).toFixed(2)).join(', ');
   document.getElementById('imu-rate').textContent = `${Number(imu.hz || 0).toFixed(1)} Hz (${imu.frames ?? 0})`;
+  const lvl = imu.level_offset_rpy_deg || [0, 0, 0];
+  const calEl = document.getElementById('imu-cal-info');
+  if (calEl) {
+    const hasLvl = Math.abs(lvl[0]) > 0.01 || Math.abs(lvl[1]) > 0.01;
+    calEl.textContent = hasLvl ? `Level offset: roll ${lvl[0] >= 0 ? '+' : ''}${Number(lvl[0]).toFixed(1)}°, pitch ${lvl[1] >= 0 ? '+' : ''}${Number(lvl[1]).toFixed(1)}°` : '';
+  }
   const gx = Math.max(-1, Math.min(1, g[0])) * 36;
   const gy = Math.max(-1, Math.min(1, g[1])) * 36;
   document.getElementById('g-line').setAttribute('x2', gx.toFixed(1));
@@ -858,6 +902,10 @@ async function poll() {
   const svPill = document.getElementById('servo-pill');
   svPill.textContent = sv.connected ? `ST3215: ${sv.online_count}/${sv.enabled_count} online` : 'ST3215: offline';
   svPill.className = sv.connected ? 'pill live' : 'pill';
+  const syncSel = document.getElementById('servo-sync-source');
+  if (syncSel && sv.sync_source && document.activeElement !== syncSel) {
+    syncSel.value = sv.sync_source;
+  }
   const chDiv = document.getElementById('servo-channels');
   chDiv.innerHTML = '';
   (sv.channels || []).forEach((ch) => {
@@ -964,7 +1012,8 @@ def create_app(runtime: DeploymentRuntime) -> FastAPI:
     def set_action(req: ActionRequest) -> dict[str, Any]:
         try:
             with runtime._lock:
-                runtime.engine.set_active_action(req.name)
+                hold = runtime._joint_pos if req.name is None else None
+                runtime.engine.set_active_action(req.name, hold_pos=hold)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return runtime.get_state()
@@ -1048,6 +1097,16 @@ def create_app(runtime: DeploymentRuntime) -> FastAPI:
     def servo_torque(req: ServoTorqueRequest) -> dict[str, Any]:
         try:
             runtime.servo.set_torque(req.enabled)
+            if req.enabled:
+                runtime.servo.configure(live_sync=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return runtime.get_state()
+
+    @app.post("/api/servo/sync-source")
+    def servo_sync_source(req: ServoSyncSourceRequest) -> dict[str, Any]:
+        try:
+            runtime.servo.configure(sync_source=req.sync_source)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return runtime.get_state()
