@@ -8,7 +8,7 @@ Self-contained deployment bundle with **zero** PyTorch, MuJoCo, or ItWalks depen
 - **Action:** `nod`
 - **Observation mode:** `imu`
 - **IMU mount body:** `h30_imu_1` — `gravity_local` and `ang_vel_local` are expressed in this link's local frame (mount the physical 6-axis IMU on this link).
-- **Phase clock:** `1 Hz`, `2 Hz`
+- **Phase clock:** `0.5 Hz`, `1 Hz`
 - **Dimensions:** `obs_dim=19`, `hidden_dim=64`, `act_dim=3`
 - **Control rate:** `50.00 Hz` (`dt = 0.0200 s`)
 - **FP32 weight footprint:** `22,716 bytes` (`22.18 KB`)

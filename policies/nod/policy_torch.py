@@ -16,7 +16,7 @@ from torch import nn
 
 _DEFAULT_OBS_MODE: str = 'imu'
 _DEFAULT_IMU_BODY: str | None = 'h30_imu_1'
-_DEFAULT_PHASE_CLOCK_HZ: tuple[float, float] = (1.0, 2.0)
+_DEFAULT_PHASE_CLOCK_HZ: tuple[float, float] = (0.5, 1.0)
 _NUM_JOINTS: int = 3
 _CONTROL_DT: float = 0.02
 _CONTROL_HZ: float = 50.0
