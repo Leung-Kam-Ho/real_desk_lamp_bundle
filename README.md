@@ -4,9 +4,11 @@ This repository is a standalone deployment bundle exported from [ItWalks](https:
 
 ![Real hardware forward hop of the 671.1 g CAD desk lamp](assets/real_desk_lamp_real_hop.gif)
 
-*Real-hardware sim-to-real transfer: the `671.1 g` 3D-printed Pixar desk lamp (`3×` Feetech ST3215-HS 12 V servos + `16 g` 4 mm anti-slip pad + `12.7 g`/`11.7 g` CF tubes + H30 IMU + 3S LiPo/ESP32-S3) performing an airborne forward hop driven live from this bundle's 50 Hz playground.*
+*Real-hardware sim-to-real transfer: the 3D-printed Pixar desk lamp (`3×` Feetech ST3215-HS 12 V servos + `16 g` 4 mm anti-slip pad + `12.7 g`/`11.7 g` CF tubes + H30 IMU + 3S LiPo/ESP32-S3; video recorded on the `671.1 g` pre-ballast build) performing an airborne forward hop driven live from this bundle's 50 Hz playground.*
 
-## Exported actions (50 Hz)
+## Exported actions (50 Hz, `721.1 g` build with `50 g` front ballast)
+
+The bundled `model/model.urdf` and all four checkpoints below are trained for the **`721.1 g`** hardware configuration (`+50.0 g` front ballast bar mounted at `x = +62 mm` inside the front base bowl opposite the rear 3S LiPo battery, raising base mass to `61.2%` and cutting `hop_back` peak torque by `29%` to `1.11 N·m`).
 
 | Action | Obs mode | Phase clock (Hz) | FP32 size | Files |
 |---|---|---|---:|---|
