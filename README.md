@@ -2,9 +2,9 @@
 
 This repository is a standalone deployment bundle exported from [ItWalks](https://github.com/Leung-Kam-Ho/ItWalks) (`objects/real_desk_lamp/`) for `real_desk_lamp`. It has no `itwalks` or `torch` runtime dependencies. Use it as your own firmware, ROS 2, and real-hardware controller repository (training, reward shaping, URDF auditing, and re-export live upstream in [`Leung-Kam-Ho/ItWalks`](https://github.com/Leung-Kam-Ho/ItWalks)).
 
-![Real hardware forward hop of the 671.0 g CAD desk lamp](assets/real_desk_lamp_real_hop.gif)
+![Real hardware forward hop of the 671.1 g CAD desk lamp](assets/real_desk_lamp_real_hop.gif)
 
-*Real-hardware sim-to-real transfer: the `671.0 g` 3D-printed Pixar desk lamp (`3×` Feetech ST3215-HS 12 V servos + `16 g` 4 mm anti-slip pad + `12.7 g`/`11.7 g` CF tubes + H30 IMU + 3S LiPo/ESP32-S3) performing an airborne forward hop driven live from this bundle's 50 Hz playground.*
+*Real-hardware sim-to-real transfer: the `671.1 g` 3D-printed Pixar desk lamp (`3×` Feetech ST3215-HS 12 V servos + `16 g` 4 mm anti-slip pad + `12.7 g`/`11.7 g` CF tubes + H30 IMU + 3S LiPo/ESP32-S3) performing an airborne forward hop driven live from this bundle's 50 Hz playground.*
 
 ## Exported actions (50 Hz)
 
